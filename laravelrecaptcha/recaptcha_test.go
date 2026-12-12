@@ -598,34 +598,44 @@ func TestVerifyHelpersReturnErrorsWhenUnconfigured(t *testing.T) {
 	client.PostJSON("/api/direct", nil).AssertOK().AssertSee(`"score":0.75`)
 
 	// Direct VerifyV2 and VerifyV3 must enforce token validation, configured hostnames,
-	// action, and MinScore even when backed by a permissive custom verifier.
+	// action, and MinScore independently even when backed by a permissive custom verifier.
 	permissiveV2 := stubV2Verifier{resp: recaptcha.SuccessResponse().WithHostname("evil.test")}
-	permissiveV3 := stubV3Verifier{res: mustV3Result(t, recaptcha.SuccessResponse().WithScore(0.3).WithAction("wrong").WithHostname("evil.test"))}
-	policyApp := laraveltest.New(t, laravel.Options{
-		Packages: []laravel.Package{laravelrecaptcha.New(func(cfg *laravelrecaptcha.Config) {
-			cfg.Hostnames = []string{"example.com"}
-			cfg.V2Verifier = permissiveV2
-			cfg.V3Verifier = permissiveV3
-		})},
-		Routes: laravel.Routes{
-			API: func(route *routing.Router, _ *config.Config) {
-				route.Post("/check-policy", func(r *web.Request) *web.Response {
-					if _, err := laravelrecaptcha.VerifyV2(r.Context(), ""); err == nil {
-						return web.Text("v2-accepted-empty")
-					}
-					if _, err := laravelrecaptcha.VerifyV2(r.Context(), "good-tok"); err == nil {
-						return web.Text("v2-skipped-hostname")
-					}
-					if _, err := laravelrecaptcha.VerifyV3(r.Context(), "good-tok",
-						recaptcha.ExpectAction("register"), recaptcha.MinScore(0.5)); err == nil {
-						return web.Text("v3-skipped-policy")
-					}
-					return web.Text("enforced")
-				})
+	v3BadAction := stubV3Verifier{res: mustV3Result(t, recaptcha.SuccessResponse().WithScore(0.9).WithAction("wrong").WithHostname("example.com"))}
+	v3BadScore := stubV3Verifier{res: mustV3Result(t, recaptcha.SuccessResponse().WithScore(0.3).WithAction("register").WithHostname("example.com"))}
+	v3BadHost := stubV3Verifier{res: mustV3Result(t, recaptcha.SuccessResponse().WithScore(0.9).WithAction("register").WithHostname("evil.test"))}
+
+	checkV3Violation := func(name string, v3 stubV3Verifier, wantCode recaptcha.ErrorCode) {
+		t.Helper()
+		app := laraveltest.New(t, laravel.Options{
+			Packages: []laravel.Package{laravelrecaptcha.New(func(cfg *laravelrecaptcha.Config) {
+				cfg.Hostnames = []string{"example.com"}
+				cfg.V2Verifier = permissiveV2
+				cfg.V3Verifier = v3
+			})},
+			Routes: laravel.Routes{
+				API: func(route *routing.Router, _ *config.Config) {
+					route.Post("/check", func(r *web.Request) *web.Response {
+						if _, err := laravelrecaptcha.VerifyV2(r.Context(), ""); err == nil {
+							return web.Text("v2-accepted-empty")
+						}
+						if _, err := laravelrecaptcha.VerifyV2(r.Context(), "good-tok"); err == nil {
+							return web.Text("v2-skipped-hostname")
+						}
+						_, err := laravelrecaptcha.VerifyV3(r.Context(), "good-tok",
+							recaptcha.ExpectAction("register"), recaptcha.MinScore(0.5))
+						if err == nil {
+							return web.Text("v3-skipped-" + name)
+						}
+						return web.Text(string(recaptcha.Codes(err)[0]))
+					})
+				},
 			},
-		},
-	})
-	policyApp.PostJSON("/api/check-policy", nil).AssertOK().AssertSee("enforced")
+		})
+		app.PostJSON("/api/check", nil).AssertOK().AssertSee(string(wantCode))
+	}
+	checkV3Violation("action", v3BadAction, recaptcha.ActionMismatch)
+	checkV3Violation("score", v3BadScore, recaptcha.ScoreTooLow)
+	checkV3Violation("host", v3BadHost, recaptcha.HostnameMismatch)
 }
 
 type stubV2Verifier struct {

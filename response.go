@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -23,7 +24,7 @@ type Response struct {
 	apkPackageName string
 	hasScore       bool
 	score          float64
-	scoreRoundedUp bool
+	rawScore       string
 	hasAction      bool
 	action         string
 }
@@ -80,12 +81,12 @@ func (r Response) WithScore(score float64) Response {
 	if !IsValidScore(score) {
 		r.hasScore = false
 		r.score = 0
-		r.scoreRoundedUp = false
+		r.rawScore = ""
 		return r
 	}
 	r.hasScore = true
 	r.score = score
-	r.scoreRoundedUp = false
+	r.rawScore = ""
 	return r
 }
 
@@ -145,13 +146,13 @@ func (r Response) HasAction() bool {
 }
 
 type wireResponseJSON struct {
-	Success        bool     `json:"success"`
-	ErrorCodes     []string `json:"error-codes,omitempty"`
-	ChallengeTS    string   `json:"challenge_ts,omitempty"`
-	Hostname       string   `json:"hostname,omitempty"`
-	APKPackageName string   `json:"apk_package_name,omitempty"`
-	Score          *float64 `json:"score,omitempty"`
-	Action         *string  `json:"action,omitempty"`
+	Success        bool            `json:"success"`
+	ErrorCodes     []string        `json:"error-codes,omitempty"`
+	ChallengeTS    string          `json:"challenge_ts,omitempty"`
+	Hostname       string          `json:"hostname,omitempty"`
+	APKPackageName string          `json:"apk_package_name,omitempty"`
+	Score          json.RawMessage `json:"score,omitempty"`
+	Action         *string         `json:"action,omitempty"`
 }
 
 type redactedResponseJSON struct {
@@ -196,8 +197,11 @@ func (r Response) MarshalWireJSON() ([]byte, error) {
 		out.ChallengeTS = r.challengeTS.UTC().Format(time.RFC3339Nano)
 	}
 	if r.hasScore && IsValidScore(r.score) {
-		s := r.score
-		out.Score = &s
+		if r.rawScore != "" {
+			out.Score = json.RawMessage(r.rawScore)
+		} else {
+			out.Score = json.RawMessage(strconv.FormatFloat(r.score, 'g', -1, 64))
+		}
 	}
 	if r.hasAction {
 		a := r.action
@@ -399,8 +403,15 @@ func CheckV3Expectations(resp Response, expect V3Expectations) (V3Result, error)
 		return V3Result{}, newVerifyError(ErrMissingScore, nil, nil, "missing score", MissingScore)
 	}
 
-	if expect.HasMinScore && (score < expect.MinScore || (score == expect.MinScore && resp.scoreRoundedUp)) {
-		return V3Result{}, newVerifyError(ErrScoreTooLow, nil, nil, "score below threshold", ScoreTooLow)
+	if expect.HasMinScore {
+		if resp.rawScore != "" {
+			minDec := strconv.FormatFloat(expect.MinScore, 'f', -1, 64)
+			if cmp, ok := compareNonNegDecimals(resp.rawScore, minDec); !ok || cmp < 0 {
+				return V3Result{}, newVerifyError(ErrScoreTooLow, nil, nil, "score below threshold", ScoreTooLow)
+			}
+		} else if score < expect.MinScore {
+			return V3Result{}, newVerifyError(ErrScoreTooLow, nil, nil, "score below threshold", ScoreTooLow)
+		}
 	}
 
 	return V3Result{

@@ -303,4 +303,33 @@ func TestVerifyRequestBodyOnlyAndRemoteAddr(t *testing.T) {
 	if _, err := recaptcha.ExtractRequestToken(hugeStream); !errors.Is(err, recaptcha.ErrInvalidToken) {
 		t.Fatalf("oversized streaming JSON expected ErrInvalidToken, got %v", err)
 	}
+
+	// Pre-parsed urlencoded body at exact 1 MiB bound passes; unknown-length pre-parsed fails closed.
+	exactPreParsed := httptest.NewRequest(http.MethodPost, "/contact", nil)
+	exactPreParsed.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	exactPreParsed.ContentLength = 1 << 20
+	exactPreParsed.PostForm = url.Values{recaptcha.ResponseField: {"exact-cap-tok"}}
+	if tok, err := recaptcha.ExtractRequestToken(exactPreParsed); err != nil || tok != "exact-cap-tok" {
+		t.Fatalf("exact 1 MiB pre-parsed form => (%q, %v), want (exact-cap-tok, nil)", tok, err)
+	}
+	unknownLenPreParsed := httptest.NewRequest(http.MethodPost, "/contact", nil)
+	unknownLenPreParsed.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	unknownLenPreParsed.ContentLength = -1
+	unknownLenPreParsed.PostForm = url.Values{recaptcha.ResponseField: {"tok"}}
+	if _, err := recaptcha.ExtractRequestToken(unknownLenPreParsed); !errors.Is(err, recaptcha.ErrInvalidToken) {
+		t.Fatalf("unknown-length pre-parsed form expected ErrInvalidToken, got %v", err)
+	}
+
+	// Streaming multipart with trailing epilogue beyond 1 MiB after closing boundary fails closed.
+	var epilogueBuf bytes.Buffer
+	emw := multipart.NewWriter(&epilogueBuf)
+	_ = emw.WriteField(recaptcha.ResponseField, "epilogue-tok")
+	_ = emw.Close()
+	epilogueBuf.WriteString(strings.Repeat("x", (1<<20)+10))
+	epilogueReq := httptest.NewRequest(http.MethodPost, "/contact", &epilogueBuf)
+	epilogueReq.Header.Set("Content-Type", emw.FormDataContentType())
+	epilogueReq.ContentLength = -1
+	if _, err := recaptcha.ExtractRequestToken(epilogueReq); !errors.Is(err, recaptcha.ErrInvalidToken) {
+		t.Fatalf("oversized multipart epilogue expected ErrInvalidToken, got %v", err)
+	}
 }

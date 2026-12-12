@@ -267,23 +267,40 @@ func TestReleaseGateSecurityRegressions(t *testing.T) {
 	if msg := nilVE.Error(); msg != "<nil>" {
 		t.Fatalf("nil VerifyError.Error() = %q", msg)
 	}
+	if msg := nilVE.String(); msg != "<nil>" {
+		t.Fatalf("nil VerifyError.String() = %q", msg)
+	}
+	if msg := nilVE.GoString(); msg != "(*recaptcha.VerifyError)(nil)" {
+		t.Fatalf("nil VerifyError.GoString() = %q", msg)
+	}
+	if lv := nilVE.LogValue().String(); lv != "<nil>" {
+		t.Fatalf("nil VerifyError.LogValue() = %q", lv)
+	}
+	if _, err := nilVE.MarshalText(); err != nil {
+		t.Fatalf("nil VerifyError.MarshalText(): %v", err)
+	}
+	if _, err := nilVE.MarshalJSON(); err != nil {
+		t.Fatalf("nil VerifyError.MarshalJSON(): %v", err)
+	}
+	_ = fmt.Sprintf("%v %+v %#v", nilVE, nilVE, nilVE)
+
 	_, wireErr := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":false,"error-codes":["secret-wire-token-999"]}`))
 	var vePtr *recaptcha.VerifyError
 	if !errors.As(wireErr, &vePtr) || vePtr == nil {
 		t.Fatalf("expected *VerifyError, got %v", wireErr)
 	}
 	veVal := *vePtr
-	veJSON, _ := json.Marshal(veVal)
+	vePtrJSON, _ := json.Marshal(vePtr)
 	for _, out := range []string{
 		fmt.Sprintf("%v", veVal),
 		fmt.Sprintf("%+v", veVal),
 		fmt.Sprintf("%#v", veVal),
-		veVal.String(),
-		veVal.GoString(),
-		string(veJSON),
+		vePtr.String(),
+		vePtr.GoString(),
+		string(vePtrJSON),
 	} {
 		if strings.Contains(out, "secret-wire-token-999") {
-			t.Fatalf("VerifyError value leaked unknown wire code: %q", out)
+			t.Fatalf("VerifyError leaked unknown wire code: %q", out)
 		}
 	}
 
@@ -303,7 +320,8 @@ func TestReleaseGateSecurityRegressions(t *testing.T) {
 		}
 	}
 
-	// 4. Wire score strictly below MinScore that rounds up in float64 must NOT pass MinScore.
+	// 4. Wire score strictly below MinScore that rounds up in float64 must NOT pass MinScore,
+	// including after a MarshalWireJSON -> ParseResponse round trip; decimal thresholds like 0.9 match 0.9.
 	nearHalf, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.49999999999999998,"action":"register"}`))
 	if err != nil {
 		t.Fatalf("ParseResponse nearHalf: %v", err)
@@ -312,6 +330,48 @@ func TestReleaseGateSecurityRegressions(t *testing.T) {
 		Action: "register", HasAction: true, MinScore: 0.5, HasMinScore: true,
 	}); !errors.Is(err, recaptcha.ErrScoreTooLow) {
 		t.Fatalf("0.49999999999999998 passed MinScore(0.5); err=%v", err)
+	}
+	nearHalfWire, err := nearHalf.MarshalWireJSON()
+	if err != nil {
+		t.Fatalf("MarshalWireJSON nearHalf: %v", err)
+	}
+	nearHalfRT, err := recaptcha.ParseResponse(http.StatusOK, nearHalfWire)
+	if err != nil {
+		t.Fatalf("ParseResponse round-trip nearHalf: %v", err)
+	}
+	if _, err := recaptcha.CheckV3Expectations(nearHalfRT, recaptcha.V3Expectations{
+		Action: "register", HasAction: true, MinScore: 0.5, HasMinScore: true,
+	}); !errors.Is(err, recaptcha.ErrScoreTooLow) {
+		t.Fatalf("round-tripped 0.49999999999999998 passed MinScore(0.5); wire=%s err=%v", nearHalfWire, err)
+	}
+	for _, exactDec := range []struct {
+		raw string
+		min float64
+	}{
+		{"0.1", 0.1},
+		{"0.2", 0.2},
+		{"0.3", 0.3},
+		{"0.7", 0.7},
+		{"0.9", 0.9},
+	} {
+		r, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":`+exactDec.raw+`,"action":"register"}`))
+		if err != nil {
+			t.Fatalf("ParseResponse %s: %v", exactDec.raw, err)
+		}
+		if _, err := recaptcha.CheckV3Expectations(r, recaptcha.V3Expectations{
+			Action: "register", HasAction: true, MinScore: exactDec.min, HasMinScore: true,
+		}); err != nil {
+			t.Errorf("exact decimal %s failed MinScore(%v): %v", exactDec.raw, exactDec.min, err)
+		}
+	}
+	belowNine, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.89999999999999999,"action":"register"}`))
+	if err != nil {
+		t.Fatalf("ParseResponse belowNine: %v", err)
+	}
+	if _, err := recaptcha.CheckV3Expectations(belowNine, recaptcha.V3Expectations{
+		Action: "register", HasAction: true, MinScore: 0.9, HasMinScore: true,
+	}); !errors.Is(err, recaptcha.ErrScoreTooLow) {
+		t.Fatalf("0.89999999999999999 passed MinScore(0.9); err=%v", err)
 	}
 	nearOne, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.99999999999999999,"action":"register"}`))
 	if err != nil {
