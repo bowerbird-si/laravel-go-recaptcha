@@ -1,7 +1,7 @@
 package recaptcha
 
 // Version is the current version of this module.
-const Version = "0.0.0-dev"
+const Version = "0.1.0"
 
 const (
 	// DefaultOrigin is Google's default reCAPTCHA base origin.
