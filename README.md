@@ -64,7 +64,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-recaptcha/blob/main/d
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 105 PHP fixtures (counted by `kit readme`)
+21 tests · 105 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
