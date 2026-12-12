@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -24,6 +23,7 @@ type Response struct {
 	apkPackageName string
 	hasScore       bool
 	score          float64
+	scoreRoundedUp bool
 	hasAction      bool
 	action         string
 }
@@ -80,10 +80,12 @@ func (r Response) WithScore(score float64) Response {
 	if !IsValidScore(score) {
 		r.hasScore = false
 		r.score = 0
+		r.scoreRoundedUp = false
 		return r
 	}
 	r.hasScore = true
 	r.score = score
+	r.scoreRoundedUp = false
 	return r
 }
 
@@ -152,8 +154,32 @@ type wireResponseJSON struct {
 	Action         *string  `json:"action,omitempty"`
 }
 
-// MarshalJSON encodes r in Google's siteverify JSON format.
+type redactedResponseJSON struct {
+	Success    bool `json:"success"`
+	HasScore   bool `json:"has_score"`
+	ErrorCodes int  `json:"error_codes"`
+}
+
+// MarshalJSON encodes a redacted summary of r without exposing untrusted wire
+// text (hostname, action, apk_package_name, or unknown error code strings).
+// Use [Response.MarshalWireJSON] when you explicitly need the full Google wire
+// JSON representation.
 func (r Response) MarshalJSON() ([]byte, error) {
+	return json.Marshal(redactedResponseJSON{
+		Success:    r.success,
+		HasScore:   r.hasScore,
+		ErrorCodes: len(r.errorCodes),
+	})
+}
+
+// MarshalText implements encoding.TextMarshaler without exposing untrusted wire text.
+func (r Response) MarshalText() ([]byte, error) {
+	return []byte(r.String()), nil
+}
+
+// MarshalWireJSON explicitly encodes r in Google's full siteverify JSON format,
+// including raw hostname, action, apk_package_name, and error codes.
+func (r Response) MarshalWireJSON() ([]byte, error) {
 	out := wireResponseJSON{
 		Success:        r.success,
 		Hostname:       r.hostname,
@@ -270,6 +296,22 @@ func (r V3Result) LogValue() slog.Value {
 	)
 }
 
+// MarshalText implements encoding.TextMarshaler without exposing untrusted wire text.
+func (r V3Result) MarshalText() ([]byte, error) {
+	return []byte(r.String()), nil
+}
+
+// MarshalJSON encodes a redacted summary of r without exposing untrusted wire text.
+func (r V3Result) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Score   float64 `json:"score"`
+		Success bool    `json:"success"`
+	}{
+		Score:   r.score,
+		Success: r.resp.success,
+	})
+}
+
 // V2Expectations configures post-verification claim checks enforced against a
 // successful reCAPTCHA v2 response.
 type V2Expectations struct {
@@ -357,7 +399,7 @@ func CheckV3Expectations(resp Response, expect V3Expectations) (V3Result, error)
 		return V3Result{}, newVerifyError(ErrMissingScore, nil, nil, "missing score", MissingScore)
 	}
 
-	if expect.HasMinScore && score < expect.MinScore {
+	if expect.HasMinScore && (score < expect.MinScore || (score == expect.MinScore && resp.scoreRoundedUp)) {
 		return V3Result{}, newVerifyError(ErrScoreTooLow, nil, nil, "score below threshold", ScoreTooLow)
 	}
 
@@ -376,10 +418,32 @@ func failedResponseError(resp Response) *VerifyError {
 }
 
 func matchesHostname(actual string, allowed []string) bool {
+	if !isPrintableASCIIBounded(actual, MaxKeyLen) {
+		return false
+	}
 	for _, want := range allowed {
-		if strings.EqualFold(actual, want) {
+		if asciiEqualFold(actual, want) {
 			return true
 		}
 	}
 	return false
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }

@@ -483,6 +483,16 @@ func TestConformanceNoCaptchaVerify(t *testing.T) {
 						if err == nil || resp.Success() || !errors.Is(err, recaptcha.ErrRejected) {
 							t.Fatalf("expected ErrRejected, got resp=%v err=%v", resp, err)
 						}
+						if fc.ID == "nocaptcha_verify_failure_codes" {
+							if codes := recaptcha.Codes(err); len(codes) != 1 || codes[0] != recaptcha.InvalidInputResponse {
+								t.Fatalf("codes = %v, want [invalid-input-response]", codes)
+							}
+						}
+						if fc.ID == "nocaptcha_verify_failure_timeout_duplicate" {
+							if codes := recaptcha.Codes(err); len(codes) != 1 || codes[0] != recaptcha.TimeoutOrDuplicate {
+								t.Fatalf("codes = %v, want [timeout-or-duplicate]", codes)
+							}
+						}
 					}
 					if len(fc.Requests) == 1 && hits.Load() == 1 {
 						if got := recordedBody.Load().(string); got != fc.Requests[0].RawBody {

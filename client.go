@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -521,24 +522,14 @@ func ExtractRequestToken(r *http.Request) (string, error) {
 
 // extractBodyToken extracts fieldName strictly from the HTTP request body,
 // never from URL query parameters.
+//
+// Extraction selects the path by Content-Type media type first (so an empty
+// PostForm initialized by an earlier Request.ParseForm call on a JSON or
+// multipart request does not mask the unread body) and enforces the 1 MiB body
+// size cap before returning any pre-parsed values.
 func extractBodyToken(r *http.Request, fieldName string) (string, ErrorCode) {
-	// If PostForm was already populated by the caller, read only from PostForm.
-	if r.PostForm != nil {
-		vals, ok := r.PostForm[fieldName]
-		if !ok || len(vals) == 0 || vals[0] == "" {
-			return "", MissingInputResponse
-		}
-		return vals[0], ""
-	}
-	if r.MultipartForm != nil {
-		vals, ok := r.MultipartForm.Value[fieldName]
-		if !ok || len(vals) == 0 || vals[0] == "" {
-			return "", MissingInputResponse
-		}
-		return vals[0], ""
-	}
-	if r.Body == nil {
-		return "", MissingInputResponse
+	if r.ContentLength > maxVerifyRequestBodyBytes {
+		return "", InvalidInputResponse
 	}
 
 	mediaType := ""
@@ -552,9 +543,25 @@ func extractBodyToken(r *http.Request, fieldName string) (string, ErrorCode) {
 
 	switch mediaType {
 	case "multipart/form-data":
+		if r.MultipartForm != nil {
+			if multipartFormExceedsCap(r.MultipartForm, maxVerifyRequestBodyBytes) {
+				return "", InvalidInputResponse
+			}
+			vals, ok := r.MultipartForm.Value[fieldName]
+			if !ok || len(vals) == 0 || vals[0] == "" {
+				return "", MissingInputResponse
+			}
+			return vals[0], ""
+		}
+		if r.Body == nil {
+			return "", MissingInputResponse
+		}
 		limited := http.MaxBytesReader(nil, r.Body, maxVerifyRequestBodyBytes)
 		clone := r.Clone(r.Context())
 		clone.Body = limited
+		clone.PostForm = nil
+		clone.Form = nil
+		clone.MultipartForm = nil
 		clone.URL = &url.URL{} // prevent query parameters from entering ParseMultipartForm
 		if err := clone.ParseMultipartForm(maxVerifyRequestBodyBytes); err != nil {
 			return "", InvalidInputResponse
@@ -570,9 +577,15 @@ func extractBodyToken(r *http.Request, fieldName string) (string, ErrorCode) {
 		return "", MissingInputResponse
 
 	case "application/json":
+		if r.Body == nil {
+			return "", MissingInputResponse
+		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxVerifyRequestBodyBytes+1))
-		if err != nil || len(raw) > maxVerifyRequestBodyBytes || len(raw) == 0 {
+		if err != nil || len(raw) > maxVerifyRequestBodyBytes {
 			return "", InvalidInputResponse
+		}
+		if len(raw) == 0 {
+			return "", MissingInputResponse
 		}
 		var payload map[string]any
 		if err := json.Unmarshal(raw, &payload); err != nil {
@@ -592,6 +605,24 @@ func extractBodyToken(r *http.Request, fieldName string) (string, ErrorCode) {
 		return tok, ""
 
 	case "", "application/x-www-form-urlencoded":
+		if r.PostForm != nil {
+			if urlValuesExceedCap(r.PostForm, maxVerifyRequestBodyBytes) {
+				return "", InvalidInputResponse
+			}
+			if vals, ok := r.PostForm[fieldName]; ok {
+				if len(vals) == 0 || vals[0] == "" {
+					return "", MissingInputResponse
+				}
+				return vals[0], ""
+			}
+			// If PostForm was already populated with other form keys, the body was consumed.
+			if len(r.PostForm) > 0 {
+				return "", MissingInputResponse
+			}
+		}
+		if r.Body == nil {
+			return "", MissingInputResponse
+		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxVerifyRequestBodyBytes+1))
 		if err != nil || len(raw) > maxVerifyRequestBodyBytes {
 			return "", InvalidInputResponse
@@ -612,6 +643,44 @@ func extractBodyToken(r *http.Request, fieldName string) (string, ErrorCode) {
 	default:
 		return "", InvalidInputResponse
 	}
+}
+
+func urlValuesExceedCap(vals url.Values, limit int) bool {
+	total := 0
+	for k, vs := range vals {
+		for _, v := range vs {
+			total += len(k) + len(v) + 2
+			if total > limit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func multipartFormExceedsCap(form *multipart.Form, limit int) bool {
+	total := int64(0)
+	cap64 := int64(limit)
+	for k, vs := range form.Value {
+		for _, v := range vs {
+			total += int64(len(k)) + int64(len(v))
+			if total > cap64 {
+				return true
+			}
+		}
+	}
+	for k, fhs := range form.File {
+		for _, fh := range fhs {
+			total += int64(len(k))
+			if fh != nil && fh.Size > 0 {
+				total += fh.Size
+			}
+			if total > cap64 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func remoteAddrIP(remoteAddr string) string {

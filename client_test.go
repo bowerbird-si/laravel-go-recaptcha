@@ -1,12 +1,15 @@
 package recaptcha_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -262,5 +265,42 @@ func TestVerifyRequestBodyOnlyAndRemoteAddr(t *testing.T) {
 	badJSON.Header.Set("Content-Type", "application/json")
 	if _, err := v2.VerifyRequest(badJSON); !errors.Is(err, recaptcha.ErrInvalidToken) {
 		t.Fatalf("non-string json expected ErrInvalidToken, got %v", err)
+	}
+
+	// Calling r.ParseForm() before ExtractRequestToken must NOT break JSON or multipart bodies.
+	parsedJSON := httptest.NewRequest(http.MethodPost, "/contact?g-recaptcha-response=query-wrong", strings.NewReader(`{"g-recaptcha-response":"json-after-parseform"}`))
+	parsedJSON.Header.Set("Content-Type", "application/json")
+	_ = parsedJSON.ParseForm()
+	if tok, err := recaptcha.ExtractRequestToken(parsedJSON); err != nil || tok != "json-after-parseform" {
+		t.Fatalf("JSON after ParseForm => (%q, %v), want (json-after-parseform, nil)", tok, err)
+	}
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	_ = mw.WriteField(recaptcha.ResponseField, "multipart-after-parseform")
+	_ = mw.Close()
+	parsedMP := httptest.NewRequest(http.MethodPost, "/contact?g-recaptcha-response=query-wrong", &mpBuf)
+	parsedMP.Header.Set("Content-Type", mw.FormDataContentType())
+	_ = parsedMP.ParseForm()
+	if tok, err := recaptcha.ExtractRequestToken(parsedMP); err != nil || tok != "multipart-after-parseform" {
+		t.Fatalf("multipart after ParseForm => (%q, %v), want (multipart-after-parseform, nil)", tok, err)
+	}
+
+	// Pre-parsed urlencoded form with ContentLength > 1 MiB must be rejected.
+	hugePreParsed := httptest.NewRequest(http.MethodPost, "/contact", nil)
+	hugePreParsed.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	hugePreParsed.ContentLength = (1 << 20) + 1
+	hugePreParsed.PostForm = url.Values{recaptcha.ResponseField: {"tok-ok"}}
+	if _, err := recaptcha.ExtractRequestToken(hugePreParsed); !errors.Is(err, recaptcha.ErrInvalidToken) {
+		t.Fatalf("oversized pre-parsed request expected ErrInvalidToken, got %v", err)
+	}
+
+	// Unknown-length streaming JSON body exceeding 1 MiB must be rejected.
+	hugeStream := httptest.NewRequest(http.MethodPost, "/contact",
+		strings.NewReader(`{"g-recaptcha-response":"tok","pad":"`+strings.Repeat("a", (1<<20)+10)+`"}`))
+	hugeStream.Header.Set("Content-Type", "application/json")
+	hugeStream.ContentLength = -1
+	if _, err := recaptcha.ExtractRequestToken(hugeStream); !errors.Is(err, recaptcha.ErrInvalidToken) {
+		t.Fatalf("oversized streaming JSON expected ErrInvalidToken, got %v", err)
 	}
 }

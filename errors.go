@@ -213,25 +213,38 @@ func (e *VerifyError) Codes() []ErrorCode {
 	return slices.Clone(e.codes)
 }
 
-// Error implements error without exposing secrets, tokens, or untrusted unknown
-// error strings from the wire.
-func (e *VerifyError) Error() string {
-	if e == nil {
-		return "<nil>"
+func (e VerifyError) sanitizedMessage() string {
+	codes := e.codes
+	if len(codes) == 0 {
+		codes = []ErrorCode{InternalError}
 	}
-	sanitized := make([]string, len(e.codes))
-	for i, c := range e.codes {
+	sanitized := make([]string, len(codes))
+	for i, c := range codes {
 		if c.IsKnown() {
 			sanitized[i] = string(c)
 		} else {
 			sanitized[i] = "unknown"
 		}
 	}
-	base := e.kind.Error()
+	kind := e.kind
+	if kind == nil {
+		kind = ErrUnavailable
+	}
+	base := kind.Error()
 	if e.detail != "" {
 		base += " (" + e.detail + ")"
 	}
 	return base + " [" + strings.Join(sanitized, ", ") + "]"
+}
+
+// Error implements error without exposing secrets, tokens, or untrusted unknown
+// error strings from the wire. Both nil pointers and zero-value VerifyError
+// instances are safe to format without panicking.
+func (e *VerifyError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return e.sanitizedMessage()
 }
 
 // Unwrap returns the sanitized package sentinels and, when verification aborted
@@ -241,10 +254,12 @@ func (e *VerifyError) Unwrap() []error {
 		return nil
 	}
 	out := make([]error, 0, 3)
-	if e.kind != nil {
-		out = append(out, e.kind)
+	kind := e.kind
+	if kind == nil {
+		kind = ErrUnavailable
 	}
-	if e.extra != nil && e.extra != e.kind {
+	out = append(out, kind)
+	if e.extra != nil && e.extra != kind {
 		out = append(out, e.extra)
 	}
 	if e.ctxErr != nil {
@@ -253,29 +268,42 @@ func (e *VerifyError) Unwrap() []error {
 	return out
 }
 
-// String implements fmt.Stringer using the sanitized Error representation.
-func (e *VerifyError) String() string {
-	return e.Error()
+// String implements fmt.Stringer using the sanitized representation for both
+// value and pointer receivers.
+func (e VerifyError) String() string {
+	return e.sanitizedMessage()
 }
 
-// GoString implements fmt.GoStringer using the sanitized Error representation.
-func (e *VerifyError) GoString() string {
-	return fmt.Sprintf("recaptcha.VerifyError(%q)", e.Error())
+// GoString implements fmt.GoStringer using the sanitized representation for
+// both value and pointer receivers.
+func (e VerifyError) GoString() string {
+	return fmt.Sprintf("recaptcha.VerifyError(%q)", e.sanitizedMessage())
 }
 
-// Format implements fmt.Formatter so %+v and %#v cannot dump raw unexported
-// error strings from untrusted responses.
-func (e *VerifyError) Format(f fmt.State, verb rune) {
+// Format implements fmt.Formatter on the value receiver so %v, %+v, and %#v
+// cannot dump raw unexported error strings from either VerifyError values or
+// *VerifyError pointers.
+func (e VerifyError) Format(f fmt.State, verb rune) {
 	if verb == 'v' && f.Flag('#') {
 		_, _ = f.Write([]byte(e.GoString()))
 		return
 	}
-	_, _ = f.Write([]byte(e.Error()))
+	_, _ = f.Write([]byte(e.sanitizedMessage()))
 }
 
 // LogValue implements slog.LogValuer with sanitized text only.
-func (e *VerifyError) LogValue() slog.Value {
-	return slog.StringValue(e.Error())
+func (e VerifyError) LogValue() slog.Value {
+	return slog.StringValue(e.sanitizedMessage())
+}
+
+// MarshalText implements encoding.TextMarshaler with sanitized text only.
+func (e VerifyError) MarshalText() ([]byte, error) {
+	return []byte(e.sanitizedMessage()), nil
+}
+
+// MarshalJSON implements json.Marshaler with sanitized text only.
+func (e VerifyError) MarshalJSON() ([]byte, error) {
+	return []byte(fmt.Sprintf("%q", e.sanitizedMessage())), nil
 }
 
 // Codes extracts the error codes from err: nil for nil, a defensive copy of

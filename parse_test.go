@@ -1,6 +1,7 @@
 package recaptcha_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -211,6 +212,133 @@ func TestV3StrictActionAndZeroScoreThreshold(t *testing.T) {
 		recaptcha.V3Expectations{Hostnames: []string{""}},
 	); !errors.Is(err, recaptcha.ErrInvalidOption) {
 		t.Fatalf("expected ErrInvalidOption for empty hostname in V3Expectations, got %v", err)
+	}
+}
+
+func TestReleaseGateSecurityRegressions(t *testing.T) {
+	t.Parallel()
+
+	// 1. Response.MarshalJSON and V3Result.MarshalJSON must redact untrusted wire text;
+	// MarshalWireJSON explicitly emits wire fields.
+	resp := recaptcha.SuccessResponse().
+		WithHostname("secret-host.internal").
+		WithAction("sensitive_action").
+		WithAPKPackageName("com.internal.app").
+		WithScore(0.8)
+	jsonBytes, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("json.Marshal(resp): %v", err)
+	}
+	for _, forbidden := range []string{"secret-host.internal", "sensitive_action", "com.internal.app"} {
+		if strings.Contains(string(jsonBytes), forbidden) {
+			t.Fatalf("Response.MarshalJSON leaked %q: %s", forbidden, jsonBytes)
+		}
+	}
+	wireBytes, err := resp.MarshalWireJSON()
+	if err != nil {
+		t.Fatalf("MarshalWireJSON: %v", err)
+	}
+	if !strings.Contains(string(wireBytes), `"hostname":"secret-host.internal"`) {
+		t.Fatalf("MarshalWireJSON missing hostname: %s", wireBytes)
+	}
+	v3Res, err := recaptcha.CheckV3Expectations(resp, recaptcha.V3Expectations{})
+	if err != nil {
+		t.Fatalf("CheckV3Expectations: %v", err)
+	}
+	v3JSON, err := json.Marshal(v3Res)
+	if err != nil {
+		t.Fatalf("json.Marshal(v3Res): %v", err)
+	}
+	for _, forbidden := range []string{"secret-host.internal", "sensitive_action"} {
+		if strings.Contains(string(v3JSON), forbidden) {
+			t.Fatalf("V3Result.MarshalJSON leaked %q: %s", forbidden, v3JSON)
+		}
+	}
+
+	// 2. Zero-value and nil VerifyError must not panic; dereferenced value must redact unknown codes.
+	var zeroVE recaptcha.VerifyError
+	if msg := zeroVE.Error(); !strings.Contains(msg, "internal-error") {
+		t.Fatalf("zero VerifyError.Error() = %q", msg)
+	}
+	if msg := fmt.Sprintf("%+v %#v", zeroVE, zeroVE); msg == "" {
+		t.Fatal("empty zero VerifyError format")
+	}
+	var nilVE *recaptcha.VerifyError
+	if msg := nilVE.Error(); msg != "<nil>" {
+		t.Fatalf("nil VerifyError.Error() = %q", msg)
+	}
+	_, wireErr := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":false,"error-codes":["secret-wire-token-999"]}`))
+	var vePtr *recaptcha.VerifyError
+	if !errors.As(wireErr, &vePtr) || vePtr == nil {
+		t.Fatalf("expected *VerifyError, got %v", wireErr)
+	}
+	veVal := *vePtr
+	veJSON, _ := json.Marshal(veVal)
+	for _, out := range []string{
+		fmt.Sprintf("%v", veVal),
+		fmt.Sprintf("%+v", veVal),
+		fmt.Sprintf("%#v", veVal),
+		veVal.String(),
+		veVal.GoString(),
+		string(veJSON),
+	} {
+		if strings.Contains(out, "secret-wire-token-999") {
+			t.Fatalf("VerifyError value leaked unknown wire code: %q", out)
+		}
+	}
+
+	// 3. Hostname matching must be strictly ASCII case-insensitive (reject Unicode fold lookalikes).
+	for _, unicodeHost := range []string{"e\u212aample.com", "examp\u017fe.com", "kelvin-\u212a.test"} {
+		if err := recaptcha.CheckV2Expectations(
+			recaptcha.SuccessResponse().WithHostname(unicodeHost),
+			recaptcha.V2Expectations{Hostnames: []string{"ekample.com", "examplse.com", "kelvin-k.test"}},
+		); !errors.Is(err, recaptcha.ErrHostnameMismatch) {
+			t.Errorf("V2 accepted non-ASCII hostname %q", unicodeHost)
+		}
+		if _, err := recaptcha.CheckV3Expectations(
+			recaptcha.SuccessResponse().WithScore(0.9).WithHostname(unicodeHost),
+			recaptcha.V3Expectations{Hostnames: []string{"ekample.com", "examplse.com", "kelvin-k.test"}},
+		); !errors.Is(err, recaptcha.ErrHostnameMismatch) {
+			t.Errorf("V3 accepted non-ASCII hostname %q", unicodeHost)
+		}
+	}
+
+	// 4. Wire score strictly below MinScore that rounds up in float64 must NOT pass MinScore.
+	nearHalf, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.49999999999999998,"action":"register"}`))
+	if err != nil {
+		t.Fatalf("ParseResponse nearHalf: %v", err)
+	}
+	if _, err := recaptcha.CheckV3Expectations(nearHalf, recaptcha.V3Expectations{
+		Action: "register", HasAction: true, MinScore: 0.5, HasMinScore: true,
+	}); !errors.Is(err, recaptcha.ErrScoreTooLow) {
+		t.Fatalf("0.49999999999999998 passed MinScore(0.5); err=%v", err)
+	}
+	nearOne, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.99999999999999999,"action":"register"}`))
+	if err != nil {
+		t.Fatalf("ParseResponse nearOne: %v", err)
+	}
+	if _, err := recaptcha.CheckV3Expectations(nearOne, recaptcha.V3Expectations{
+		Action: "register", HasAction: true, MinScore: 1.0, HasMinScore: true,
+	}); !errors.Is(err, recaptcha.ErrScoreTooLow) {
+		t.Fatalf("0.99999999999999999 passed MinScore(1.0); err=%v", err)
+	}
+	exactHalf, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.5,"action":"register"}`))
+	if err != nil {
+		t.Fatalf("ParseResponse exactHalf: %v", err)
+	}
+	if _, err := recaptcha.CheckV3Expectations(exactHalf, recaptcha.V3Expectations{
+		Action: "register", HasAction: true, MinScore: 0.5, HasMinScore: true,
+	}); err != nil {
+		t.Fatalf("exact 0.5 failed MinScore(0.5): %v", err)
+	}
+	aboveHalf, err := recaptcha.ParseResponse(http.StatusOK, []byte(`{"success":true,"score":0.50000000000000001,"action":"register"}`))
+	if err != nil {
+		t.Fatalf("ParseResponse aboveHalf: %v", err)
+	}
+	if _, err := recaptcha.CheckV3Expectations(aboveHalf, recaptcha.V3Expectations{
+		Action: "register", HasAction: true, MinScore: 0.5, HasMinScore: true,
+	}); err != nil {
+		t.Fatalf("0.50000000000000001 failed MinScore(0.5): %v", err)
 	}
 }
 

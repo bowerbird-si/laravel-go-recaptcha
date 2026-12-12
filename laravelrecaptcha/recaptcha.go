@@ -16,6 +16,7 @@ package laravelrecaptcha
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -195,6 +196,53 @@ func (c Config) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(c.String()))
 
 // LogValue redacts secrets.
 func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// MarshalText implements encoding.TextMarshaler with secrets and secret-matching
+// site keys redacted.
+func (c Config) MarshalText() ([]byte, error) {
+	return []byte(c.String()), nil
+}
+
+// MarshalJSON implements json.Marshaler so encoding a Config (even before
+// Register validates it) never discloses secrets or a site key that matches a
+// configured secret.
+func (c Config) MarshalJSON() ([]byte, error) {
+	v2Site := c.V2SiteKey
+	if c.matchesAnySecret(v2Site) {
+		v2Site = redacted
+	}
+	v3Site := c.V3SiteKey
+	if c.matchesAnySecret(v3Site) {
+		v3Site = redacted
+	}
+	return json.Marshal(struct {
+		V2SiteKey      string        `json:"v2_site_key"`
+		V2Secret       string        `json:"v2_secret"`
+		V3SiteKey      string        `json:"v3_site_key"`
+		V3Secret       string        `json:"v3_secret"`
+		Origin         string        `json:"origin"`
+		V3Locale       string        `json:"v3_locale"`
+		Hostnames      []string      `json:"hostnames,omitempty"`
+		SendRemoteIP   bool          `json:"send_remote_ip"`
+		ConnectTimeout time.Duration `json:"connect_timeout"`
+		Timeout        time.Duration `json:"timeout"`
+		TotalTimeout   time.Duration `json:"total_timeout"`
+		APIOnly        bool          `json:"api_only"`
+	}{
+		V2SiteKey:      v2Site,
+		V2Secret:       redacted,
+		V3SiteKey:      v3Site,
+		V3Secret:       redacted,
+		Origin:         c.Origin,
+		V3Locale:       c.V3Locale,
+		Hostnames:      slices.Clone(c.Hostnames),
+		SendRemoteIP:   c.SendRemoteIP,
+		ConnectTimeout: c.ConnectTimeout,
+		Timeout:        c.Timeout,
+		TotalTimeout:   c.TotalTimeout,
+		APIOnly:        c.APIOnly,
+	})
+}
 
 // Package installs Google reCAPTCHA v2 and v3 in a Laravel for Go application.
 // Its zero value installs the defaults. It is immutable: Register builds fresh
@@ -428,6 +476,9 @@ func newService(cfg Config, env config.Environment) (*service, error) {
 
 // V2 returns the application's reCAPTCHA v2 verifier.
 //
+// Like laravel.ServicesOf, it panics when ctx carries no application that
+// registered this package.
+//
 // PHP equivalent: resolving the 'captcha' singleton (NoCaptcha facade).
 func V2(ctx context.Context) V2Verifier {
 	return serviceFrom(ctx).v2
@@ -435,29 +486,90 @@ func V2(ctx context.Context) V2Verifier {
 
 // V3 returns the application's reCAPTCHA v3 verifier.
 //
+// Like laravel.ServicesOf, it panics when ctx carries no application that
+// registered this package.
+//
 // PHP equivalent: resolving the RecaptchaV3 singleton (RecaptchaV3 facade).
 func V3(ctx context.Context) V3Verifier {
 	return serviceFrom(ctx).v3
 }
 
-// VerifyV2 verifies token with the application's v2 verifier.
+// VerifyV2 validates token and options locally, applies the application's
+// configured hostnames when not overridden, verifies with the application's v2
+// verifier, and re-enforces hostname expectations on the returned response.
+//
+// Like laravel.ServicesOf, it panics when ctx carries no application that
+// registered this package.
 //
 // PHP equivalent: NoCaptcha::verifyResponse($response, $clientIp).
 func VerifyV2(ctx context.Context, token string, opts ...recaptcha.V2VerifyOption) (recaptcha.Response, error) {
-	return V2(ctx).Verify(ctx, token, opts...)
+	svc := serviceFrom(ctx)
+	params, err := recaptcha.PrepareV2(token, opts...)
+	if err != nil {
+		return recaptcha.FailureResponse(recaptcha.Codes(err)...), err
+	}
+
+	callOpts := slices.Clone(opts)
+	hostnames := svc.hostnames
+	if params.HasHostnames {
+		hostnames = params.Hostnames
+	} else if len(hostnames) > 0 {
+		callOpts = append(callOpts, recaptcha.ExpectHostnames(hostnames...))
+	}
+
+	resp, err := svc.v2.Verify(ctx, token, callOpts...)
+	if err == nil {
+		if checkErr := recaptcha.CheckV2Expectations(resp, recaptcha.V2Expectations{Hostnames: hostnames}); checkErr != nil {
+			return recaptcha.FailureResponse(recaptcha.Codes(checkErr)...), checkErr
+		}
+	}
+	return resp, err
 }
 
-// VerifyV3 verifies token with the application's v3 verifier.
+// VerifyV3 validates token and options locally, applies the application's
+// configured hostnames when not overridden, verifies with the application's v3
+// verifier, and re-enforces action, score threshold, and hostname expectations
+// on the returned response.
+//
+// Like laravel.ServicesOf, it panics when ctx carries no application that
+// registered this package.
 //
 // PHP equivalent: RecaptchaV3::verify($token, $action).
 func VerifyV3(ctx context.Context, token string, opts ...recaptcha.V3VerifyOption) (recaptcha.V3Result, error) {
-	return V3(ctx).Verify(ctx, token, opts...)
+	svc := serviceFrom(ctx)
+	params, err := recaptcha.PrepareV3(token, opts...)
+	if err != nil {
+		return recaptcha.V3Result{}, err
+	}
+
+	callOpts := slices.Clone(opts)
+	hostnames := svc.hostnames
+	if params.HasHostnames {
+		hostnames = params.Hostnames
+	} else if len(hostnames) > 0 {
+		callOpts = append(callOpts, recaptcha.ExpectHostnames(hostnames...))
+	}
+
+	res, err := svc.v3.Verify(ctx, token, callOpts...)
+	if err == nil {
+		res, err = recaptcha.CheckV3Expectations(res.Response(), recaptcha.V3Expectations{
+			Action:      params.Action,
+			HasAction:   params.HasAction,
+			MinScore:    params.MinScore,
+			HasMinScore: params.HasMinScore,
+			Hostnames:   hostnames,
+		})
+	}
+	return res, err
 }
 
 // VerifyRequest reads g-recaptcha-response strictly from r's request body
 // (rejecting query-only tokens), forwards r.IP() when SendRemoteIP is enabled
 // and no explicit [recaptcha.RemoteIP] option is passed, and verifies with the
 // application's v2 verifier.
+//
+// Like laravel.ServicesOf, it panics when r's context carries no application
+// that registered this package.
 //
 // PHP equivalent: NoCaptcha::verifyRequest(Request $request).
 func VerifyRequest(r *web.Request, opts ...recaptcha.V2VerifyOption) (recaptcha.Response, error) {
@@ -501,12 +613,18 @@ func VerifyRequest(r *web.Request, opts ...recaptcha.V2VerifyOption) (recaptcha.
 
 // V2SiteKey returns the application's configured v2 site key, or "" when unset.
 //
+// Like laravel.ServicesOf, it panics when ctx carries no application that
+// registered this package.
+//
 // PHP equivalent: config('captcha.sitekey').
 func V2SiteKey(ctx context.Context) string {
 	return serviceFrom(ctx).v2SiteKey
 }
 
 // V3SiteKey returns the application's configured v3 site key, or "" when unset.
+//
+// Like laravel.ServicesOf, it panics when ctx carries no application that
+// registered this package.
 //
 // PHP equivalent: RecaptchaV3::sitekey().
 func V3SiteKey(ctx context.Context) string {

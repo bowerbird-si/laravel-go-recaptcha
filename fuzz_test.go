@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -121,6 +122,39 @@ func FuzzParseOrigin(f *testing.F) {
 		}
 		if strings.ContainsAny(s, "?#@ \r\n\t") {
 			t.Fatalf("accepted forbidden characters in origin: %q", s)
+		}
+	})
+}
+
+func FuzzExtractRequestToken(f *testing.F) {
+	f.Add("application/x-www-form-urlencoded", []byte("g-recaptcha-response=valid-token"), false)
+	f.Add("application/x-www-form-urlencoded", []byte("g-recaptcha-response=valid-token"), true)
+	f.Add("application/json", []byte(`{"g-recaptcha-response":"json-token"}`), true)
+	f.Add("application/json", []byte(`{"g-recaptcha-response":123}`), false)
+	f.Add("multipart/form-data; boundary=abc", []byte("--abc\r\nContent-Disposition: form-data; name=\"g-recaptcha-response\"\r\n\r\nmp-token\r\n--abc--\r\n"), true)
+	f.Add("text/plain", []byte("g-recaptcha-response=ignored"), false)
+	f.Add("", []byte(""), true)
+
+	f.Fuzz(func(t *testing.T, contentType string, body []byte, callParseForm bool) {
+		req := httptest.NewRequest(http.MethodPost, "/submit?g-recaptcha-response=query-only-forbidden", bytes.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if callParseForm {
+			_ = req.ParseForm()
+		}
+		tok, err := ExtractRequestToken(req)
+		if err == nil {
+			if tok == "query-only-forbidden" && !bytes.Contains(body, []byte("query-only-forbidden")) {
+				t.Fatalf("ExtractRequestToken accepted query-only token for Content-Type=%q", contentType)
+			}
+			if ValidateToken(tok) != nil {
+				t.Fatalf("ExtractRequestToken returned invalid token %q", tok)
+			}
+		} else {
+			if !errors.Is(err, ErrInvalidToken) || len(Codes(err)) == 0 {
+				t.Fatalf("ExtractRequestToken error = %v, want ErrInvalidToken with codes", err)
+			}
 		}
 	})
 }

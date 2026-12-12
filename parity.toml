@@ -138,15 +138,14 @@ tests = [
 
 [[ability]]
 id = "nocaptcha.html.escaping"
-upstream = "NoCaptcha::buildAttributes() and displaySubmit() HTML/JS escaping"
+upstream = "NoCaptcha::buildAttributes() and displaySubmit() HTML/JS output"
 status = "diverged"
 core = true
 reason = "Every attribute, site key, URL, and button label is HTML-escaped using html/template helpers; on* event attributes, style, and reserved data-sitekey attributes are rejected; and form identifiers and callback names are validated."
 tests = [
   "html_test.go::TestV2WidgetSubmitAndScriptHardening",
   "conformance_test.go::TestConformanceNoCaptchaHTML",
-  "testdata/conformance/nocaptcha_html.json#nocaptcha_escape_display_attr",
-  "testdata/conformance/nocaptcha_html.json#nocaptcha_escape_submit_form_id",
+  "fuzz_test.go::FuzzHTMLV2",
 ]
 
 [[ability]]
@@ -210,14 +209,13 @@ tests = [
 
 [[ability]]
 id = "nocaptcha.verify.cache"
-upstream = "NoCaptcha::$verifiedResponses in-memory verified response cache"
+upstream = "NoCaptcha::verifyResponse() repeated token verification"
 status = "diverged"
 core = false
 reason = "Verified tokens are never cached on the verifier; every call is verified freshly with Google."
 tests = [
   "client_test.go::TestSharedClientV2AndV3OverLoopback",
   "conformance_test.go::TestConformanceNoCaptchaVerify",
-  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_cache_replay",
 ]
 
 [[ability]]
@@ -395,7 +393,7 @@ tests = [
   "html_test.go::TestV3InitJSAndFieldHardening",
   "conformance_test.go::TestConformanceV3HTML",
   "testdata/conformance/v3_html.json#v3_field_default_name",
-  "testdata/conformance/v3_html.json#v3_field_unescaped_action",
+  "fuzz_test.go::FuzzHTMLV3",
 ]
 
 [[ability]]

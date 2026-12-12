@@ -219,13 +219,36 @@ func TestConfigRedactionAndProductionBootRules(t *testing.T) {
 		V3Secret:  recaptcha.NewSecret(synthV3Secret),
 		Origin:    recaptcha.DefaultOrigin,
 	}
-	for _, s := range []string{cfg.String(), cfg.GoString(), fmt.Sprintf("%+v", cfg), fmt.Sprintf("%#v", cfg)} {
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal(cfg): %v", err)
+	}
+	cfgText, err := cfg.MarshalText()
+	if err != nil {
+		t.Fatalf("cfg.MarshalText(): %v", err)
+	}
+	for _, s := range []string{cfg.String(), cfg.GoString(), fmt.Sprintf("%+v", cfg), fmt.Sprintf("%#v", cfg), string(cfgJSON), string(cfgText)} {
 		if strings.Contains(s, synthV2Secret) || strings.Contains(s, synthV3Secret) {
 			t.Fatalf("Config leaked secret: %q", s)
 		}
 		if !strings.Contains(s, synthV3SiteKey) {
 			t.Fatalf("Config redacted unrelated public sitekey: %q", s)
 		}
+	}
+
+	// Cross-version secret pasted into site key must also redact in JSON.
+	crossCfg := laravelrecaptcha.Config{
+		V2SiteKey: synthV3Secret,
+		V3SiteKey: synthV2Secret,
+		V2Secret:  recaptcha.NewSecret(synthV2Secret),
+		V3Secret:  recaptcha.NewSecret(synthV3Secret),
+	}
+	crossJSON, err := json.Marshal(crossCfg)
+	if err != nil {
+		t.Fatalf("json.Marshal(crossCfg): %v", err)
+	}
+	if strings.Contains(string(crossJSON), synthV2Secret) || strings.Contains(string(crossJSON), synthV3Secret) {
+		t.Fatalf("cross-version Config JSON leaked secret: %s", crossJSON)
 	}
 
 	// Secret == sitekey fails in EVERY environment (including testing).
@@ -573,4 +596,43 @@ func TestVerifyHelpersReturnErrorsWhenUnconfigured(t *testing.T) {
 		},
 	})
 	client.PostJSON("/api/direct", nil).AssertOK().AssertSee(`"score":0.75`)
+
+	// Direct VerifyV2 and VerifyV3 must enforce token validation, configured hostnames,
+	// action, and MinScore even when backed by a permissive custom verifier.
+	permissiveV2 := stubV2Verifier{resp: recaptcha.SuccessResponse().WithHostname("evil.test")}
+	permissiveV3 := stubV3Verifier{res: mustV3Result(t, recaptcha.SuccessResponse().WithScore(0.3).WithAction("wrong").WithHostname("evil.test"))}
+	policyApp := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{laravelrecaptcha.New(func(cfg *laravelrecaptcha.Config) {
+			cfg.Hostnames = []string{"example.com"}
+			cfg.V2Verifier = permissiveV2
+			cfg.V3Verifier = permissiveV3
+		})},
+		Routes: laravel.Routes{
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/check-policy", func(r *web.Request) *web.Response {
+					if _, err := laravelrecaptcha.VerifyV2(r.Context(), ""); err == nil {
+						return web.Text("v2-accepted-empty")
+					}
+					if _, err := laravelrecaptcha.VerifyV2(r.Context(), "good-tok"); err == nil {
+						return web.Text("v2-skipped-hostname")
+					}
+					if _, err := laravelrecaptcha.VerifyV3(r.Context(), "good-tok",
+						recaptcha.ExpectAction("register"), recaptcha.MinScore(0.5)); err == nil {
+						return web.Text("v3-skipped-policy")
+					}
+					return web.Text("enforced")
+				})
+			},
+		},
+	})
+	policyApp.PostJSON("/api/check-policy", nil).AssertOK().AssertSee("enforced")
+}
+
+type stubV2Verifier struct {
+	resp recaptcha.Response
+	err  error
+}
+
+func (s stubV2Verifier) Verify(context.Context, string, ...recaptcha.V2VerifyOption) (recaptcha.Response, error) {
+	return s.resp, s.err
 }

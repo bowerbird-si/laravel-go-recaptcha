@@ -39,9 +39,12 @@ duplicate keys so future fields added by Google do not break verification.
 
 ### Bounded HTTP requests and origin restrictions
 
-- One dedicated `*http.Client` is built per `*recaptcha.Client` and shared between `*V2Verifier`
-  and `*V3Verifier`. It is isolated from the application's HTTP client so application middleware or
-  mocks cannot intercept secrets or forge verdicts.
+- By default, one dedicated `*http.Client` with its own cloned `*http.Transport` is built per
+  `*recaptcha.Client` and shared between `*V2Verifier` and `*V3Verifier`, isolating verification
+  requests from the application's default HTTP client. When a caller explicitly supplies a custom
+  client via `WithHTTPClient` (or `Config.HTTPClient`), cookies are cleared and redirects are
+  disabled on a shallow copy while the caller's underlying `http.RoundTripper` is retained and must
+  be trusted with secret-bearing requests and context cancellation.
 - Redirects are disabled (`CheckRedirect` returns `http.ErrUseLastResponse`), cookies are cleared
   (`Jar = nil`), and automatic retries are not performed.
 - Configured `ConnectTimeout`, `Timeout`, and `TotalTimeout` are validated at construction and
@@ -61,9 +64,11 @@ duplicate keys so future fields added by Google do not break verification.
 - `V2Verifier`, `V3Verifier`, and `laravelrecaptcha.Config` redact secrets across all formatting
   and encoding methods. `Config` also redacts any site key that matches a configured secret key
   (checked in constant time via SHA-256 digests).
-- `Response`, `V3Result`, and `VerifyError` redact untrusted wire text (hostnames, actions,
-  `apk_package_name`, and unknown error code strings print as `"unknown"`); raw values remain
-  available only via explicit accessors.
+- `Response`, `V3Result`, and `VerifyError` (both values and pointers) redact untrusted wire text
+  across `fmt`, `slog`, `encoding.TextMarshaler`, and `encoding/json` (unknown error codes print as
+  `"unknown"`); raw values remain available only via explicit accessors or `Response.MarshalWireJSON`.
+- `laravelrecaptcha.Config` redacts both secrets and any site key matching a secret across `fmt`,
+  `slog`, `encoding.TextMarshaler`, and `encoding/json`.
 - Environment secret keys are read via `env.Lookup` before validation so startup errors never echo
   a mistyped secret value.
 - `laravelrecaptcha.Package` registers `g-recaptcha-response` (and any configured `DontFlashFields`)
@@ -119,6 +124,6 @@ call contacts Google's `siteverify` endpoint so each token is verified fresh on 
 
 ### Fuzzing
 
-Five Go fuzz targets in `fuzz_test.go` exercise all untrusted input parsers (`FuzzParseResponse`,
-`FuzzValidateToken`, `FuzzParseOrigin`, `FuzzHTMLV2`, `FuzzHTMLV3`) with committed corpora under
-`testdata/fuzz/`.
+Six Go fuzz targets in `fuzz_test.go` exercise all untrusted input parsers (`FuzzParseResponse`,
+`FuzzValidateToken`, `FuzzParseOrigin`, `FuzzExtractRequestToken`, `FuzzHTMLV2`, `FuzzHTMLV3`)
+with committed corpora under `testdata/fuzz/`.

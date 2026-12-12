@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -78,6 +79,7 @@ func ParseResponse(status int, body []byte) (Response, error) {
 		apkPackageName string
 		hasScore       bool
 		scoreVal       float64
+		scoreRoundedUp bool
 		hasAction      bool
 		action         string
 	)
@@ -167,12 +169,13 @@ func ParseResponse(status int, body []byte) (Response, error) {
 			if err != nil {
 				return failUnavailable()
 			}
-			parsedScore, ok := parseExactWireScore(raw)
+			parsedScore, roundedUp, ok := parseExactWireScore(raw)
 			if !ok {
 				return failUnavailable()
 			}
 			hasScore = true
 			scoreVal = parsedScore
+			scoreRoundedUp = roundedUp
 
 		default:
 			// skipValueBounded validates RFC 7493 syntax, rejects nested
@@ -203,6 +206,7 @@ func ParseResponse(status int, body []byte) (Response, error) {
 			apkPackageName: apkPackageName,
 			hasScore:       hasScore,
 			score:          scoreVal,
+			scoreRoundedUp: scoreRoundedUp,
 			hasAction:      hasAction,
 			action:         action,
 		}, nil
@@ -220,6 +224,7 @@ func ParseResponse(status int, body []byte) (Response, error) {
 		apkPackageName: apkPackageName,
 		hasScore:       hasScore,
 		score:          scoreVal,
+		scoreRoundedUp: scoreRoundedUp,
 		hasAction:      hasAction,
 		action:         action,
 	}
@@ -295,9 +300,13 @@ func readOptionalString(dec *jsontext.Decoder) (string, bool, bool) {
 // bounds [0, 1] before converting to float64, rejecting negative values
 // (including -0, -0.0, and -1e-400) and values strictly greater than 1
 // (including 1.00000000000000000001).
-func parseExactWireScore(raw []byte) (float64, bool) {
+//
+// It also returns roundedUp == true when the exact decimal value was strictly
+// less than the returned float64 (for example 0.49999999999999998 rounding up
+// to 0.5), so CheckV3Expectations enforces exact threshold comparisons.
+func parseExactWireScore(raw []byte) (float64, bool, bool) {
 	if len(raw) == 0 || raw[0] < '0' || raw[0] > '9' {
-		return 0, false
+		return 0, false, false
 	}
 
 	s := string(raw)
@@ -316,17 +325,17 @@ func parseExactWireScore(raw []byte) (float64, bool) {
 		intPart = mantissa[:idx]
 		fracPart = mantissa[idx+1:]
 		if intPart == "" || fracPart == "" {
-			return 0, false
+			return 0, false, false
 		}
 	}
 	if !allASCIIDigits(intPart) || (fracPart != "" && !allASCIIDigits(fracPart)) {
-		return 0, false
+		return 0, false, false
 	}
 
 	var exp int64
 	if hasExp {
 		if expPart == "" {
-			return 0, false
+			return 0, false, false
 		}
 		neg := false
 		digits := expPart
@@ -338,7 +347,7 @@ func parseExactWireScore(raw []byte) (float64, bool) {
 			digits = expPart[1:]
 		}
 		if digits == "" || !allASCIIDigits(digits) {
-			return 0, false
+			return 0, false, false
 		}
 		const maxExpMag = 1_000_000
 		var mag int64
@@ -379,36 +388,104 @@ func parseExactWireScore(raw []byte) (float64, bool) {
 
 	if firstIdx < 0 {
 		// Mathematically exact zero (0, 0.0, 0e99, etc.).
-		return 0.0, true
+		return 0.0, false, true
 	}
 
 	// Place value of the leading non-zero digit is 10^leadExp.
 	leadExp := int64(len(intPart)-1-firstIdx) + exp
 	if leadExp > 0 {
 		// Value is >= 10 > 1.
-		return 0, false
+		return 0, false, false
 	}
 	if leadExp == 0 {
 		// Value is in [1, 10): only exact 1 is allowed.
 		if firstDigit != '1' || otherNonZero {
-			return 0, false
+			return 0, false, false
 		}
-		return 1.0, true
+		return 1.0, false, true
 	}
 
 	// Mathematically strictly in (0, 1).
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		// Underflow of a positive value like 1e-400 rounds cleanly to 0.0.
+		// Underflow of a positive value like 1e-400 rounds down to 0.0.
 		if errors.Is(err, strconv.ErrRange) && f == 0.0 {
-			return 0.0, true
+			return 0.0, false, true
 		}
-		return 0, false
+		return 0, false, false
 	}
 	if !IsValidScore(f) {
-		return 0, false
+		return 0, false, false
 	}
-	return f, true
+	if f == 0.0 {
+		// Positive decimal rounded down to 0.0.
+		return 0.0, false, true
+	}
+	if f == 1.0 {
+		// Strictly less than 1.0 yet rounded up to 1.0.
+		return 1.0, true, true
+	}
+
+	roundedUp := decimalStrictlyLessThanFloat(intPart, fracPart, exp, f)
+	return f, roundedUp, true
+}
+
+// decimalStrictlyLessThanFloat reports whether the exact positive decimal value
+// (intPart.fracPart * 10^exp, already proven to lie in (0, 1)) is strictly less
+// than the exact rational value of f (in (0, 1)).
+//
+// Every IEEE-754 float64 in (0, 1) has an exact terminating decimal expansion
+// of at most 1074 fractional digits (2^-1074 = 5^1074 * 10^-1074).
+func decimalStrictlyLessThanFloat(intPart, fracPart string, exp int64, f float64) bool {
+	const exactFracDigits = 1074
+	rat := new(big.Rat).SetFloat64(f)
+	if rat == nil {
+		return false
+	}
+	// rat.FloatString(1074) produces "0." followed by exactFracDigits digits.
+	fStr := rat.FloatString(exactFracDigits)
+	fFrac := fStr[2:] // strip "0."
+
+	// Align raw digits into positions 1..exactFracDigits after the decimal point.
+	var rawFrac [exactFracDigits]byte
+	for i := range rawFrac {
+		rawFrac[i] = '0'
+	}
+	hasSticky := false
+
+	intLen := int64(len(intPart))
+	total := len(intPart) + len(fracPart)
+	for i := range total {
+		var b byte
+		if i < len(intPart) {
+			b = intPart[i]
+		} else {
+			b = fracPart[i-len(intPart)]
+		}
+		if b == '0' {
+			continue
+		}
+		// Place value is 10^(intLen - 1 - i + exp); fractional position (1-based) is -(place).
+		fracPos := -(intLen - 1 - int64(i) + exp)
+		if fracPos < 1 {
+			// Value >= 1 (unreachable for (0,1)), definitely not less than f.
+			return false
+		}
+		if fracPos > exactFracDigits {
+			hasSticky = true
+			continue
+		}
+		rawFrac[fracPos-1] = b
+	}
+
+	for i := range exactFracDigits {
+		if rawFrac[i] != fFrac[i] {
+			return rawFrac[i] < fFrac[i]
+		}
+	}
+	// Identical through all 1074 digits: raw is >= f (strictly > if hasSticky).
+	_ = hasSticky
+	return false
 }
 
 func allASCIIDigits(s string) bool {
