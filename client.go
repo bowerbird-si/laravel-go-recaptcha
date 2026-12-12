@@ -368,10 +368,9 @@ func (v *V2Verifier) VerifyRequest(r *http.Request, opts ...V2VerifyOption) (Res
 		err := newVerifyError(ErrInvalidToken, nil, nil, "nil request", MissingInputResponse)
 		return FailureResponse(MissingInputResponse), err
 	}
-	token, code := extractBodyToken(r, ResponseField)
-	if code != "" {
-		err := newVerifyError(ErrInvalidToken, nil, nil, "missing or invalid request body token", code)
-		return FailureResponse(code), err
+	token, err := ExtractRequestToken(r)
+	if err != nil {
+		return FailureResponse(Codes(err)...), err
 	}
 
 	resolved, err := ResolveV2VerifyOptions(opts...)
@@ -499,6 +498,26 @@ func (v *V3Verifier) MarshalText() ([]byte, error) { return []byte(v.String()), 
 
 // MarshalJSON implements json.Marshaler with redacted output.
 func (v *V3Verifier) MarshalJSON() ([]byte, error) { return []byte(strconv.Quote(v.String())), nil }
+
+// ExtractRequestToken extracts [ResponseField] ("g-recaptcha-response") strictly
+// from the HTTP request body (application/x-www-form-urlencoded,
+// multipart/form-data, or application/json), ignoring URL query parameters.
+//
+// Returns a [*VerifyError] wrapping [ErrInvalidToken] if the request is nil or
+// the body token is missing, non-string, or malformed.
+func ExtractRequestToken(r *http.Request) (string, error) {
+	if r == nil {
+		return "", newVerifyError(ErrInvalidToken, nil, nil, "nil request", MissingInputResponse)
+	}
+	token, code := extractBodyToken(r, ResponseField)
+	if code != "" {
+		return "", newVerifyError(ErrInvalidToken, nil, nil, "missing or invalid request body token", code)
+	}
+	if err := ValidateToken(token); err != nil {
+		return "", err
+	}
+	return token, nil
+}
 
 // extractBodyToken extracts fieldName strictly from the HTTP request body,
 // never from URL query parameters.

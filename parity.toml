@@ -25,248 +25,499 @@ source = "github.com/bowerbird-si/laravel-rust-recaptcha@17b5ea68804b7d33e470f4e
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-12
 
-# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
-# row's status and tests for this port; the ids stay the owner's.
+# --- anhskohbo/no-captcha 3.8.0 (reCAPTCHA v2) ---
 
 [[ability]]
 id = "nocaptcha.constants"
 upstream = "NoCaptcha::CLIENT_API and NoCaptcha::VERIFY_URL"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_constants",
+]
 
 [[ability]]
 id = "nocaptcha.config.secret"
 upstream = "config('captcha.secret') / NOCAPTCHA_SECRET"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP forwards a null or empty secret to Google on every verification call. The port fails closed locally with missing-input-secret without making an HTTP request, rejects invalid secrets at boot, and requires a real secret in production."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestConfigRedactionAndProductionBootRules",
+  "secret_test.go::TestSecretRedactionAcrossEncoders",
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_missing_secret",
+]
 
 [[ability]]
 id = "nocaptcha.config.sitekey"
 upstream = "config('captcha.sitekey') / NOCAPTCHA_SITEKEY"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP renders an empty data-sitekey attribute when NOCAPTCHA_SITEKEY is unset. The port returns ErrMissingSiteKey naming NOCAPTCHA_SITEKEY so a broken widget is never rendered silently."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys",
+  "html_test.go::TestV2WidgetSubmitAndScriptHardening",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_display_empty_sitekey",
+]
 
 [[ability]]
 id = "nocaptcha.config.options"
 upstream = "config('captcha.options') (default timeout => 30)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "PHP passes an untyped Guzzle options array with timeout defaulting to 30 seconds. The port exposes typed, validated ConnectTimeout, Timeout (default 30s), and TotalTimeout durations."
+tests = [
+  "client_test.go::TestClientTimeoutsOversizedAndNilZeroSafety",
+  "laravelrecaptcha/conformance_test.go::TestConformanceNoCaptchaLaravel",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_config_defaults",
+]
 
 [[ability]]
 id = "nocaptcha.js.link"
 upstream = "NoCaptcha::getJsLink($lang = null, $callback = false, $onLoadClass = 'onloadCallBack')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_js_link_default",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_js_link_lang_and_callback",
+]
 
 [[ability]]
 id = "nocaptcha.js.render"
 upstream = "NoCaptcha::renderJs($lang = null, $callback = false, $onLoadClass = 'onloadCallBack')"
-status = "planned"
+status = "diverged"
 core = true
+reason = "The port HTML-escapes the script src attribute (&amp;), validates callback names as ASCII JavaScript identifiers, and supports an optional CSP nonce."
+tests = [
+  "html_test.go::TestV2WidgetSubmitAndScriptHardening",
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_js_render_default",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_js_render_callback",
+]
 
 [[ability]]
 id = "nocaptcha.html.display"
 upstream = "NoCaptcha::display($attributes = [])"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_display_default",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_display_merges_class",
+]
 
 [[ability]]
 id = "nocaptcha.html.display-widget"
 upstream = "NoCaptcha::displayWidget($attributes = [])"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_display_widget_alias",
+]
 
 [[ability]]
 id = "nocaptcha.html.display-submit"
 upstream = "NoCaptcha::displaySubmit($formIdentifier, $text = 'submit', $attributes = [])"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Auto-generated submit callbacks use a collision-free encoding (`_` -> `__`, `-` -> `_d`) while keeping alphanumeric IDs identical (`onSubmittest`), validate form IDs, escape rendered text and script strings, support CSP nonces, and omit the inline script when a custom data-callback is set."
+tests = [
+  "html_test.go::TestV2WidgetSubmitAndScriptHardening",
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_submit_default",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_submit_hyphenated_form_id",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_submit_custom_callback",
+]
 
 [[ability]]
 id = "nocaptcha.html.escaping"
 upstream = "NoCaptcha::buildAttributes() and displaySubmit() HTML/JS escaping"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Every attribute, site key, URL, and button label is HTML-escaped using html/template helpers; on* event attributes, style, and reserved data-sitekey attributes are rejected; and form identifiers and callback names are validated."
+tests = [
+  "html_test.go::TestV2WidgetSubmitAndScriptHardening",
+  "conformance_test.go::TestConformanceNoCaptchaHTML",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_escape_display_attr",
+  "testdata/conformance/nocaptcha_html.json#nocaptcha_escape_submit_form_id",
+]
 
 [[ability]]
 id = "nocaptcha.verify.request"
 upstream = "NoCaptcha::sendRequestVerify() POST form fields (secret, response, remoteip)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "client_test.go::TestSharedClientV2AndV3OverLoopback",
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_request_fields_with_ip",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_request_fields_no_ip",
+]
 
 [[ability]]
 id = "nocaptcha.verify.empty"
 upstream = "NoCaptcha::verifyResponse($response) empty/blank/invalid token handling"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP checks empty($response), which rejects the literal string '0' while forwarding whitespace, control characters, and oversized tokens. The port rejects empty, whitespace-only, non-printable-ASCII, and >2048-byte tokens locally before any network call while accepting '0' as a syntactically valid token."
+tests = [
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "fuzz_test.go::FuzzValidateToken",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_empty_string",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_zero_string",
+]
 
 [[ability]]
 id = "nocaptcha.verify.success"
 upstream = "NoCaptcha::verifyResponse() HTTP 200 with success === true"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "client_test.go::TestSharedClientV2AndV3OverLoopback",
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_success",
+]
 
 [[ability]]
 id = "nocaptcha.verify.failure"
 upstream = "NoCaptcha::verifyResponse() HTTP 200 with success: false and error-codes"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_failure_codes",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_failure_timeout_duplicate",
+]
 
 [[ability]]
 id = "nocaptcha.verify.strict-bool"
 upstream = "NoCaptcha::verifyResponse() strict boolean success === true check"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "parse_test.go::TestParseResponseStrictRejections",
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_strict_bool_string_true",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_strict_bool_int_one",
+]
 
 [[ability]]
 id = "nocaptcha.verify.cache"
 upstream = "NoCaptcha::$verifiedResponses in-memory verified response cache"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Verified tokens are never cached on the verifier; every call is verified freshly with Google."
+tests = [
+  "client_test.go::TestSharedClientV2AndV3OverLoopback",
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_cache_replay",
+]
 
 [[ability]]
 id = "nocaptcha.verify.fail-closed"
 upstream = "NoCaptcha::verifyResponse() transport error, non-200 status, redirect, malformed/oversized body"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP throws Guzzle exceptions on transport and non-200 errors, follows HTTP redirects, and returns false on malformed JSON. The port refuses redirects, caps response bodies at 64 KiB, rejects duplicate JSON keys and malformed payloads, and fails closed with internal-error."
+tests = [
+  "client_test.go::TestClientRefusesRedirectsWithZeroTargetHits",
+  "parse_test.go::TestParseResponseStrictRejections",
+  "conformance_test.go::TestConformanceNoCaptchaVerify",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_malformed_json",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_http_500",
+]
 
 [[ability]]
 id = "nocaptcha.verify.request-helper"
 upstream = "NoCaptcha::verifyRequest(Request $request)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP reads g-recaptcha-response via Request::get(), which accepts URL query parameters as well as request bodies. The port reads tokens strictly from the request body and rejects query-only tokens while forwarding the resolved client IP."
+tests = [
+  "client_test.go::TestVerifyRequestBodyOnlyAndRemoteAddr",
+  "laravelrecaptcha/recaptcha_test.go::TestSharedClientHTTPFlowDontFlashAndVerifyRequest",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_request_helper",
+  "testdata/conformance/nocaptcha_verify.json#nocaptcha_verify_request_helper_missing",
+]
 
 [[ability]]
 id = "nocaptcha.rule.captcha"
 upstream = "Validator::extend('captcha', ...) validation rule pass/fail and message"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP falls back to the unlocalized key validation.captcha when no custom message is configured. The port supplies descriptive English default messages keyed to the rejection reason while supporting Message(...) and Messages(...) overrides."
+tests = [
+  "laravelrecaptcha/conformance_test.go::TestConformanceNoCaptchaLaravel",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_rule_pass",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_rule_fail_default_message",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_rule_fail_custom_message",
+]
 
 [[ability]]
 id = "nocaptcha.rule.captcha.implicit"
 upstream = "captcha rule missing, blank, and non-string input handling"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP registers captcha with non-implicit Validator::extend, so missing or empty values pass unless required is also listed. The port's Captcha() rule is implicit and rejects missing, blank, or non-string values without a network call."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestImplicitRulesAndInvalidThresholdFailClosed",
+  "laravelrecaptcha/conformance_test.go::TestConformanceNoCaptchaLaravel",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_rule_missing_without_required",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_rule_empty_without_required",
+]
 
 [[ability]]
 id = "nocaptcha.provider.singleton"
 upstream = "NoCaptchaServiceProvider singleton binding and NoCaptcha facade"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestSharedClientHTTPFlowDontFlashAndVerifyRequest",
+  "laravelrecaptcha/conformance_test.go::TestConformanceNoCaptchaLaravel",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_provider_singleton",
+]
 
 [[ability]]
 id = "nocaptcha.provider.form-macro"
 upstream = "Form::macro('captcha', ...) when form binding exists"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go has no laravelcollective/html FormBuilder. The port registers html/template view functions (recaptchaJS, recaptchaWidget, recaptchaSubmit, recaptchaSiteKey) instead."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys",
+  "laravelrecaptcha/conformance_test.go::TestConformanceNoCaptchaLaravel",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_provider_form_macro_absent",
+]
 
 [[ability]]
 id = "nocaptcha.testing.fake"
 upstream = "NoCaptcha::shouldReceive(...) facade mocking in tests"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "recaptchatest/fake_test.go::TestFakeV2AndV3Behavior",
+  "laravelrecaptcha/conformance_test.go::TestConformanceNoCaptchaLaravel",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_testing_facade_mock_pass",
+  "testdata/conformance/nocaptcha_laravel.json#nocaptcha_testing_facade_mock_fail",
+]
+
+# --- josiasmontag/laravel-recaptchav3 1.0.5 (reCAPTCHA v3) ---
 
 [[ability]]
 id = "v3.config.origin"
 upstream = "config('recaptchav3.origin') / RECAPTCHAV3_ORIGIN"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP accepts any unvalidated origin string for v3 while v2 hardcodes Google's endpoint. The port defaults to https://www.google.com/recaptcha, shares the configured origin across both v2 and v3, and requires https or http on a numeric loopback address so secrets are never sent in cleartext."
+tests = [
+  "secret_test.go::TestParseOrigin",
+  "laravelrecaptcha/recaptcha_test.go::TestConfigRedactionAndProductionBootRules",
+  "laravelrecaptcha/conformance_test.go::TestConformanceV3Laravel",
+  "testdata/conformance/v3_laravel.json#v3_config_defaults",
+  "testdata/conformance/v3_html.json#v3_init_js_custom_origin",
+]
 
 [[ability]]
 id = "v3.config.sitekey"
 upstream = "config('recaptchav3.sitekey') / RECAPTCHAV3_SITEKEY"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP defaults recaptchav3.sitekey to an empty string and renders empty render= attributes. The port returns ErrMissingSiteKey naming RECAPTCHAV3_SITEKEY."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys",
+  "conformance_test.go::TestConformanceV3HTML",
+  "testdata/conformance/v3_html.json#v3_init_js_empty_sitekey",
+]
 
 [[ability]]
 id = "v3.config.secret"
 upstream = "config('recaptchav3.secret') / RECAPTCHAV3_SECRET"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP defaults recaptchav3.secret to an empty string and sends it on the wire. The port fails closed locally with missing-input-secret without making an HTTP request, rejects invalid secrets at boot, and requires a real secret in production."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestConfigRedactionAndProductionBootRules",
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_empty_secret",
+]
 
 [[ability]]
 id = "v3.config.locale"
 upstream = "config('recaptchav3.locale') / RECAPTCHAV3_LOCALE"
-status = "planned"
+status = "diverged"
 core = false
+reason = "PHP defaults recaptchav3.locale to an empty string and falls back to $app->getLocale() if config sets null. The port uses RECAPTCHAV3_LOCALE (default empty) or an explicit recaptchaV3JS \"locale\" override without an implicit app locale fallback."
+tests = [
+  "conformance_test.go::TestConformanceV3HTML",
+  "laravelrecaptcha/recaptcha_test.go::TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys",
+  "testdata/conformance/v3_html.json#v3_init_js_custom_locale",
+  "testdata/conformance/v3_html.json#v3_init_js_null_locale_fallback",
+]
 
 [[ability]]
 id = "v3.html.sitekey"
 upstream = "RecaptchaV3::sitekey()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys",
+  "laravelrecaptcha/recaptcha_test.go::TestSharedClientHTTPFlowDontFlashAndVerifyRequest",
+  "testdata/conformance/v3_html.json#v3_sitekey",
+]
 
 [[ability]]
 id = "v3.html.init-js"
 upstream = "RecaptchaV3::initJs()"
-status = "planned"
+status = "diverged"
 core = true
+reason = "The port validates the origin and locale, URL-encodes query parameters, HTML-escapes the src attribute (&amp;), and supports an optional CSP nonce."
+tests = [
+  "html_test.go::TestV3InitJSAndFieldHardening",
+  "conformance_test.go::TestConformanceV3HTML",
+  "testdata/conformance/v3_html.json#v3_init_js_default",
+  "testdata/conformance/v3_html.json#v3_init_js_custom_origin",
+]
 
 [[ability]]
 id = "v3.html.field"
 upstream = "RecaptchaV3::field($action, $name = 'g-recaptcha-response')"
-status = "planned"
+status = "diverged"
 core = true
+reason = "The port validates action (^[A-Za-z0-9_/]+$), field name, and element ID, escapes HTML attributes and JavaScript string literals via html/template helpers, assigns unique IDs per field (monotonic in core, random hex in Laravel views), and supports an optional CSP nonce."
+tests = [
+  "html_test.go::TestV3InitJSAndFieldHardening",
+  "conformance_test.go::TestConformanceV3HTML",
+  "testdata/conformance/v3_html.json#v3_field_default_name",
+  "testdata/conformance/v3_html.json#v3_field_unescaped_action",
+]
 
 [[ability]]
 id = "v3.verify.request"
 upstream = "RecaptchaV3::verify() POST {origin}/api/siteverify form fields"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP forwards any string as the v3 response token, including empty, whitespace, control characters, and oversized payloads. The port sends the same secret, response, and remoteip form fields for valid tokens, but rejects empty, blank, non-printable-ASCII, and >2048-byte tokens locally before making an HTTP request."
+tests = [
+  "client_test.go::TestSharedClientV2AndV3OverLoopback",
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_request_default_origin",
+  "testdata/conformance/v3_verify.json#v3_verify_request_custom_origin",
+]
 
 [[ability]]
 id = "v3.verify.success"
 upstream = "RecaptchaV3::verify() HTTP 200 with success === true and numeric score"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_success_no_action",
+]
 
 [[ability]]
 id = "v3.verify.failure"
 upstream = "RecaptchaV3::verify() HTTP 200 with success: false or missing score"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_failure_invalid_token",
+  "testdata/conformance/v3_verify.json#v3_verify_failure_missing_score",
+]
 
 [[ability]]
 id = "v3.verify.action"
 upstream = "RecaptchaV3::verify($token, $action) action comparison"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP checks if ($action && ...) with loose !=, skipping falsy actions such as '0' and equating loosely equal strings like '01' and '1'. The port compares every expected action with strict string equality."
+tests = [
+  "parse_test.go::TestV3StrictActionAndZeroScoreThreshold",
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_action_loose_comparison",
+  "testdata/conformance/v3_verify.json#v3_verify_action_falsy_zero",
+]
 
 [[ability]]
 id = "v3.verify.score"
 upstream = "RecaptchaV3::verify() score bounds and 0.0 threshold comparison"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP returns any non-null score value without type or range checks and treats score 0.0 as falsy in ($score && $score >= $minScore). The port validates wire scores as exact JSON numbers in [0, 1] and evaluates score >= minScore cleanly at 0.0."
+tests = [
+  "parse_test.go::TestParseResponseValidScoresAndRedaction",
+  "parse_test.go::TestV3StrictActionAndZeroScoreThreshold",
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_score_out_of_range",
+  "testdata/conformance/v3_verify.json#v3_verify_score_string",
+]
 
 [[ability]]
 id = "v3.verify.fail-closed"
 upstream = "RecaptchaV3::verify() transport error, non-200 status, redirect, malformed/oversized body"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP throws Guzzle exceptions on transport and non-200 errors, follows HTTP redirects, and returns false on malformed JSON. The port refuses redirects, caps response bodies at 64 KiB, rejects duplicate JSON keys and malformed payloads, and fails closed with internal-error."
+tests = [
+  "client_test.go::TestClientRefusesRedirectsWithZeroTargetHits",
+  "conformance_test.go::TestConformanceV3Verify",
+  "testdata/conformance/v3_verify.json#v3_verify_malformed_json",
+  "testdata/conformance/v3_verify.json#v3_verify_http_500",
+]
 
 [[ability]]
 id = "v3.rule.recaptchav3"
 upstream = "Validator::extend('recaptchav3', ...) rule (action, default score 0.5) and message"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP falls back to the unlocalized key validation.recaptchav3 when no custom message is configured. The port supplies descriptive English default messages keyed to the rejection reason (such as score too low or action mismatch) while supporting Message(...) and Messages(...) overrides."
+tests = [
+  "laravelrecaptcha/conformance_test.go::TestConformanceV3Laravel",
+  "testdata/conformance/v3_laravel.json#v3_rule_pass_custom_score",
+  "testdata/conformance/v3_laravel.json#v3_rule_pass_default_threshold_boundary",
+  "testdata/conformance/v3_laravel.json#v3_rule_fail_below_default_threshold",
+  "testdata/conformance/v3_laravel.json#v3_rule_fail_custom_message",
+]
 
 [[ability]]
 id = "v3.rule.recaptchav3.implicit"
 upstream = "recaptchav3 rule missing, blank, non-string input, and invalid threshold handling"
-status = "planned"
+status = "diverged"
 core = true
+reason = "PHP registers recaptchav3 with non-implicit Validator::extend and casts thresholds loosely with (float). The port's V3Rule(...) is implicit and fails closed if MinScore is non-finite, -0.0, or outside [0.0, 1.0]."
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestImplicitRulesAndInvalidThresholdFailClosed",
+  "laravelrecaptcha/conformance_test.go::TestConformanceV3Laravel",
+  "testdata/conformance/v3_laravel.json#v3_rule_missing_without_required",
+  "testdata/conformance/v3_laravel.json#v3_rule_non_numeric_threshold",
+]
 
 [[ability]]
 id = "v3.provider.singleton"
 upstream = "RecaptchaV3ServiceProvider singleton binding and RecaptchaV3 facade"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelrecaptcha/recaptcha_test.go::TestSharedClientHTTPFlowDontFlashAndVerifyRequest",
+  "laravelrecaptcha/conformance_test.go::TestConformanceV3Laravel",
+  "testdata/conformance/v3_laravel.json#v3_provider_singleton",
+]
 
 [[ability]]
 id = "v3.testing.fake"
 upstream = "RecaptchaV3::shouldReceive('verify') facade mocking in tests"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "recaptchatest/fake_test.go::TestFakeV2AndV3Behavior",
+  "laravelrecaptcha/conformance_test.go::TestConformanceV3Laravel",
+  "testdata/conformance/v3_laravel.json#v3_testing_facade_mock_pass",
+  "testdata/conformance/v3_laravel.json#v3_testing_facade_mock_fail",
+]

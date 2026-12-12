@@ -1,0 +1,7 @@
+go test fuzz v1
+string("0")
+string("00a")
+string("0")
+string("dAtA-0")
+string("0")
+string("")
