@@ -6,7 +6,7 @@ Install `laravel-go-recaptcha`, configure your v2 or v3 keys, and protect a form
 
 - Go 1.27 or newer.
 - A Google reCAPTCHA v2 site key and secret key (for `anhskohbo/no-captcha` flows), a reCAPTCHA v3 site key and secret key (for `josiasmontag/laravel-recaptchav3` flows), or both.
-- For the Laravel adapter: `go.laravel.com` v0.3.0.
+- For the Laravel adapter: `go.laravel.com` v0.4.0.
 
 ## Install
 
