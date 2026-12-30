@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"strings"
 
+	"go.laravel.com/lang"
 	"go.laravel.com/vite"
 
 	"github.com/bowerbird-si/laravel-go-recaptcha"
@@ -58,6 +59,7 @@ func (s *service) renderV2JS(ctx context.Context, pairs ...string) (template.HTM
 	}
 	opts := []recaptcha.V2ScriptOption{
 		recaptcha.WithV2Origin(s.origin.String()),
+		recaptcha.WithLang(widgetLanguage(lang.Locale(ctx))),
 	}
 	hasNonce := false
 	for i := 0; i < len(pairs); i += 2 {
@@ -154,6 +156,9 @@ func (s *service) renderV3JS(ctx context.Context, pairs ...string) (template.HTM
 		return "", errors.New("recaptchaV3JS: options come in name and value pairs, such as \"locale\" \"en\"")
 	}
 	locale := s.v3Locale
+	if locale == "" {
+		locale = widgetLanguage(lang.Locale(ctx))
+	}
 	hasNonce := false
 	nonce := ""
 	for i := 0; i < len(pairs); i += 2 {
@@ -249,4 +254,24 @@ func attrPairs(pairs []string) ([]recaptcha.Attr, error) {
 		attrs = append(attrs, recaptcha.Attr{Name: pairs[i], Value: pairs[i+1]})
 	}
 	return attrs, nil
+}
+
+// https://developers.google.com/recaptcha/docs/language
+func widgetLanguage(locale string) string {
+	tag := strings.ReplaceAll(locale, "_", "-")
+	base, _, _ := strings.Cut(tag, "-")
+	if strings.EqualFold(base, "he") {
+		return "iw"
+	}
+	const supported = "af sq am ar hy as az eu be bn bg my ca zh-HK zh-CN zh-TW hr cs da nl en-GB en et fil fi fr fr-CA gl ka de de-AT de-CH el gu iw hi hu is id ga it ja kn kk km ko ky lo lv lt mk ms ml mr mn ne no or fa pl pt pt-BR pt-PT ro ru sr si sk sl es es-419 sw sv ta te th tr uk ur uz vi cy zu"
+	fallback := ""
+	for code := range strings.FieldsSeq(supported) {
+		if strings.EqualFold(code, tag) {
+			return code
+		}
+		if strings.EqualFold(code, base) {
+			fallback = code
+		}
+	}
+	return fallback
 }

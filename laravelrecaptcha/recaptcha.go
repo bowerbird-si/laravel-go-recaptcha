@@ -290,6 +290,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 
 // service is the immutable per-application service registered in the container.
 type service struct {
+	translate    bool
 	client       *recaptcha.Client
 	v2           V2Verifier
 	v3           V3Verifier
@@ -470,6 +471,7 @@ func newService(cfg Config, env config.Environment) (*service, error) {
 		hostnames:    hostnames,
 		sendRemoteIP: cfg.SendRemoteIP,
 		messages:     messages,
+		translate:    cfg.Messages == nil,
 		dontFlash:    dontFlash,
 	}, nil
 }

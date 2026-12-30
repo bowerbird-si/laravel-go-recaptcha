@@ -351,7 +351,7 @@ id = "v3.config.locale"
 upstream = "config('recaptchav3.locale') / RECAPTCHAV3_LOCALE"
 status = "diverged"
 core = false
-reason = "PHP defaults recaptchav3.locale to an empty string and falls back to $app->getLocale() if config sets null. The port uses RECAPTCHAV3_LOCALE (default empty) or an explicit recaptchaV3JS \"locale\" override without an implicit app locale fallback."
+reason = "The adapter uses the current supported language for an unset locale. PHP only does this for null."
 tests = [
   "conformance_test.go::TestConformanceV3HTML",
   "laravelrecaptcha/recaptcha_test.go::TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys",

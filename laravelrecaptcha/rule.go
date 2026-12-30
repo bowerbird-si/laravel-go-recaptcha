@@ -3,6 +3,7 @@ package laravelrecaptcha
 import (
 	"context"
 	"errors"
+	"go.laravel.com/lang"
 	"log/slog"
 	"slices"
 
@@ -84,6 +85,9 @@ func (r CaptchaRule) Validate(ctx context.Context, field validation.Field) error
 	failMsg := func(code recaptcha.ErrorCode) string {
 		if r.customMessage != "" {
 			return r.customMessage
+		}
+		if svc.translate && r.messages == nil {
+			return lang.Get(ctx, messages.For(code))
 		}
 		return messages.For(code)
 	}
@@ -223,6 +227,9 @@ func (r RecaptchaV3Rule) Validate(ctx context.Context, field validation.Field) e
 	failMsg := func(code recaptcha.ErrorCode) string {
 		if r.customMessage != "" {
 			return r.customMessage
+		}
+		if svc.translate && r.messages == nil {
+			return lang.Get(ctx, messages.For(code))
 		}
 		return messages.For(code)
 	}

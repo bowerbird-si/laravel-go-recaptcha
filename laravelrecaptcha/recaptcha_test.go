@@ -81,12 +81,13 @@ v3key={{ recaptchaV3SiteKey }}
 </form>`
 
 type testAppOpts struct {
-	pkg    laravel.Package
-	env    map[string]string
-	nonce  string
-	views  fstest.MapFS
-	v2Rule *laravelrecaptcha.CaptchaRule
-	v3Rule *laravelrecaptcha.RecaptchaV3Rule
+	translations fstest.MapFS
+	pkg          laravel.Package
+	env          map[string]string
+	nonce        string
+	views        fstest.MapFS
+	v2Rule       *laravelrecaptcha.CaptchaRule
+	v3Rule       *laravelrecaptcha.RecaptchaV3Rule
 }
 
 func bootTestApp(t *testing.T, opts testAppOpts) *laraveltest.Client {
@@ -96,8 +97,9 @@ func bootTestApp(t *testing.T, opts testAppOpts) *laraveltest.Client {
 		views = fstest.MapFS{"form.html": &fstest.MapFile{Data: []byte(fullView)}}
 	}
 	lo := laravel.Options{
-		Packages: []laravel.Package{opts.pkg},
-		Views:    views,
+		Translations: opts.translations,
+		Packages:     []laravel.Package{opts.pkg},
+		Views:        views,
 		Routes: laravel.Routes{
 			Web: func(route *routing.Router, _ *config.Config) {
 				route.Get("/form", func(r *web.Request) *web.Response {
@@ -362,9 +364,9 @@ func TestViewsRenderV2AndV3HelpersWithCSPNonceAndRequireSiteKeys(t *testing.T) {
 	res := client.Get("/form").AssertOK()
 	body := res.Body
 	checks := []string{
-		`<script src="https://www.recaptcha.net/recaptcha/api.js?" async defer nonce="ctx-nonce-42"></script>`,
+		`<script src="https://www.recaptcha.net/recaptcha/api.js?hl=en" async defer nonce="ctx-nonce-42"></script>`,
 		`<script src="https://www.recaptcha.net/recaptcha/api.js?render=explicit&amp;onload=myCb&amp;hl=fr" async defer nonce="ctx-nonce-42"></script>`,
-		`<script src="https://www.recaptcha.net/recaptcha/api.js?" async defer nonce="explicit-nonce"></script>`,
+		`<script src="https://www.recaptcha.net/recaptcha/api.js?hl=en" async defer nonce="explicit-nonce"></script>`,
 		`<div data-theme="dark" class="g-recaptcha extra" data-sitekey="synthetic-v2-sitekey"></div>`,
 		`<button data-badge="inline" data-callback="onSubmitcontact_dform" data-sitekey="synthetic-v2-sitekey" class="g-recaptcha"><span>Send</span></button><script nonce="ctx-nonce-42">function onSubmitcontact_dform(){document.getElementById("contact-form").submit();}</script>`,
 		`v2key=synthetic-v2-sitekey`,
@@ -645,4 +647,23 @@ type stubV2Verifier struct {
 
 func (s stubV2Verifier) Verify(context.Context, string, ...recaptcha.V2VerifyOption) (recaptcha.Response, error) {
 	return s.resp, s.err
+}
+
+func TestApplicationLanguageForScripts(t *testing.T) {
+	for tag, want := range map[string]string{"fr_CA": "fr-CA", "de-DE": "de", "zz": ""} {
+		client := bootTestApp(t, testAppOpts{pkg: laravelrecaptcha.New(), env: map[string]string{"APP_LOCALE": tag, "NOCAPTCHA_SITEKEY": synthV2SiteKey, "RECAPTCHAV3_SITEKEY": synthV3SiteKey}})
+		body := client.Get("/form").AssertOK().Body
+		if want == "" {
+			if strings.Count(body, "hl=") != 2 {
+				t.Errorf("unexpected fallback for %s", tag)
+			}
+		} else if strings.Count(body, "hl="+want) != 3 {
+			t.Errorf("wrong script language for %s", tag)
+		}
+	}
+}
+
+func TestTranslatedRuleMessage(t *testing.T) {
+	client := bootTestApp(t, testAppOpts{pkg: laravelrecaptcha.New(), env: map[string]string{"APP_LOCALE": "fr"}, translations: fstest.MapFS{"fr.json": &fstest.MapFile{Data: []byte(`{"Please complete the reCAPTCHA verification.":"Vérifiez le formulaire."}`)}}})
+	client.From("/form").Post("/v2", url.Values{"message": {"hello"}}).AssertInvalidMessage(recaptcha.ResponseField, "Vérifiez le formulaire.")
 }
