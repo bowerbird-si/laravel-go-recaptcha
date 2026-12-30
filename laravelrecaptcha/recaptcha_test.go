@@ -653,13 +653,13 @@ func (s stubV2Verifier) Verify(context.Context, string, ...recaptcha.V2VerifyOpt
 
 func TestApplicationLanguageForScripts(t *testing.T) {
 	for tag, want := range map[string]string{"fr_CA": "fr-CA", "de-DE": "de", "zz": ""} {
-		client := bootTestApp(t, testAppOpts{pkg: laravelrecaptcha.New(), env: map[string]string{"APP_LOCALE": tag, "NOCAPTCHA_SITEKEY": synthV2SiteKey, "RECAPTCHAV3_SITEKEY": synthV3SiteKey}})
+		client := bootTestApp(t, testAppOpts{views: fstest.MapFS{"form.html": &fstest.MapFile{Data: []byte(`{{ recaptchaJS }}|{{ recaptchaV3JS }}`)}}, pkg: laravelrecaptcha.New(), env: map[string]string{"APP_LOCALE": tag, "NOCAPTCHA_SITEKEY": synthV2SiteKey, "RECAPTCHAV3_SITEKEY": synthV3SiteKey}})
 		body := client.Get("/form").AssertOK().Body
 		if want == "" {
-			if strings.Count(body, "hl=") != 2 {
+			if strings.Count(body, "hl=") != 1 || !strings.Contains(body, "hl=&amp;render=") {
 				t.Errorf("unexpected fallback for %s", tag)
 			}
-		} else if strings.Count(body, "hl="+want) != 3 {
+		} else if strings.Count(body, "hl="+want) != 2 {
 			t.Errorf("wrong script language for %s", tag)
 		}
 	}
