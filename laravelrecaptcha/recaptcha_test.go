@@ -97,9 +97,8 @@ func bootTestApp(t *testing.T, opts testAppOpts) *laraveltest.Client {
 		views = fstest.MapFS{"form.html": &fstest.MapFile{Data: []byte(fullView)}}
 	}
 	lo := laravel.Options{
-		Translations: opts.translations,
-		Packages:     []laravel.Package{opts.pkg},
-		Views:        views,
+		Packages: []laravel.Package{opts.pkg},
+		Views:    views,
 		Routes: laravel.Routes{
 			Web: func(route *routing.Router, _ *config.Config) {
 				route.Get("/form", func(r *web.Request) *web.Response {
@@ -195,6 +194,9 @@ func bootTestApp(t *testing.T, opts testAppOpts) *laraveltest.Client {
 				return next(r.WithContext(vite.WithCSPNonce(r.Context(), nonce)))
 			}))
 		}
+	}
+	if opts.translations != nil {
+		lo.Translations = opts.translations
 	}
 	return laraveltest.New(t, lo, laraveltest.Env(opts.env))
 }
